@@ -1,0 +1,54 @@
+# Source files (don't publish)
+src/
+examples/
+scripts/
+*.ts
+!*.d.ts
+
+# Development files
+tsconfig.json
+.env
+.env.*
+example.env
+
+# Documentation (keep only essential)
+QUICKSTART.md
+PROJECT_OVERVIEW.md
+SETUP.md
+CHANGELOG.md
+
+# Git files
+.git/
+.gitignore
+.gitattributes
+
+# IDE files
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# Logs
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+
+# Testing
+coverage/
+.nyc_output/
+test/
+*.test.ts
+*.spec.ts
+
+# Build artifacts (temporary)
+*.tsbuildinfo
+
+# Node modules
+node_modules/
+
