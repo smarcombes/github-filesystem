@@ -1,5 +1,4 @@
 import { Octokit } from "@octokit/rest";
-import { Redis } from "@upstash/redis";
 import {
   GitHubFSConfig,
   FSMode,
@@ -14,26 +13,30 @@ import {
   RmOptions,
   Dirent,
 } from "./types";
+import * as stores from "./stores";
+import { getDefaultUncommittedChangesStore } from "./stores/MemoryUncommittedChangesStore";
+import {
+  StagedFileContent,
+  UncommittedChangesScope,
+  UncommittedChangesStore,
+} from "./stores/UncommittedChangesStore";
 
 /**
  * GitHubFS - Interact with GitHub repositories like a file system
- * 
+ *
  * Supports two modes:
  * - Instant mode: Write directly to GitHub on each operation
- * - Commit mode: Stage changes in Upstash KV and commit later
+ * - Commit mode: Stage changes in an UncommittedChangesStore and commit later
  */
 export class GitHubFS {
   private octokit: Octokit;
-  private redis: Redis;
+  private store: UncommittedChangesStore;
   private owner: string;
   private repoName: string;
   private branch: string;
   private namespace: string;
   private mode: FSMode = FSMode.INSTANT;
   private currentSession: WorkSession | null = null;
-
-  // KV expiry time: 30 days in seconds
-  private readonly KV_EXPIRY = 30 * 24 * 60 * 60;
 
   constructor(config: GitHubFSConfig) {
     // Parse repo name
@@ -47,18 +50,20 @@ export class GitHubFS {
     this.branch = config.branch || "main";
     this.namespace = config.namespace || "default";
 
-    // Initialize GitHub client with token from environment
-    const githubToken = process.env.GITHUB_TOKEN;
+    // Initialize GitHub client with the configured token, or the environment one
+    const githubToken = config.token || process.env.GITHUB_TOKEN;
     if (!githubToken) {
-      throw new Error("GITHUB_TOKEN environment variable is required");
+      throw new Error(
+        "A GitHub token is required. Pass it as `token` or set the GITHUB_TOKEN environment variable."
+      );
     }
 
     this.octokit = new Octokit({
       auth: githubToken,
     });
 
-    // Initialize Upstash Redis client from environment
-    this.redis = Redis.fromEnv();
+    // Stage uncommitted changes in memory unless another store is provided
+    this.store = config.store || getDefaultUncommittedChangesStore();
   }
 
   /**
@@ -66,6 +71,13 @@ export class GitHubFS {
    */
   getMode(): FSMode {
     return this.mode;
+  }
+
+  /**
+   * Get the store used to stage uncommitted changes
+   */
+  getStore(): UncommittedChangesStore {
+    return this.store;
   }
 
   /**
@@ -79,7 +91,7 @@ export class GitHubFS {
 
   /**
    * Start a work session (commit mode)
-   * All file operations will be staged in KV until commitWork() is called
+   * All file operations will be staged in the store until commitWork() is called
    */
   async startWork(): Promise<string> {
     if (this.mode === FSMode.COMMIT) {
@@ -96,7 +108,7 @@ export class GitHubFS {
 
     this.mode = FSMode.COMMIT;
 
-    // Save session metadata to KV
+    // Save session metadata to the store
     await this.saveSessionMetadata();
 
     return sessionId;
@@ -112,8 +124,7 @@ export class GitHubFS {
     }
 
     // Get the last session metadata
-    const sessionKey = this.getSessionMetadataKey();
-    const data = await this.redis.get<WorkSessionData>(sessionKey);
+    const data = await this.store.getSession(this.namespace);
 
     if (!data) {
       return null;
@@ -201,7 +212,7 @@ export class GitHubFS {
 
       // Add modified files with their new content
       for (const filePath of session.modifiedFiles) {
-        const content = await this.getFromKV(filePath);
+        const content = await this.readFromStore(filePath);
         if (content !== null) {
           tree.push({
             path: filePath,
@@ -239,7 +250,7 @@ export class GitHubFS {
       // No deletions, we can use base_tree for efficiency
       // Add modified files
       for (const filePath of session.modifiedFiles) {
-        const content = await this.getFromKV(filePath);
+        const content = await this.readFromStore(filePath);
         if (content !== null) {
           tree.push({
             path: filePath,
@@ -276,7 +287,7 @@ export class GitHubFS {
       });
     }
 
-    // Clean up KV
+    // Clean up the store
     await this.clearWorkSession();
 
     // Reset mode
@@ -292,7 +303,7 @@ export class GitHubFS {
       throw new Error("Not in commit mode. Call startWork() first.");
     }
 
-    // Clean up KV
+    // Clean up the store
     await this.clearWorkSession();
 
     // Reset mode
@@ -311,7 +322,7 @@ export class GitHubFS {
     if (this.mode === FSMode.INSTANT) {
       await this.writeToGitHub(normalizedPath, content);
     } else {
-      await this.writeToKV(normalizedPath, content);
+      await this.writeToStore(normalizedPath, content);
       this.currentSession!.modifiedFiles.add(normalizedPath);
       this.currentSession!.deletedFiles.delete(normalizedPath);
       await this.saveSessionMetadata();
@@ -330,13 +341,12 @@ export class GitHubFS {
         throw new Error(`File not found: ${normalizedPath}`);
       }
 
-      // Try to read from KV first
-      const kvContent = await this.getFromKV(normalizedPath);
-      if (kvContent !== null) {
-        // getFromKV now returns the correct type (Buffer or string)
-        return Buffer.isBuffer(kvContent)
-          ? kvContent
-          : Buffer.from(kvContent, "utf-8");
+      // Try to read the staged version first
+      const staged = await this.readFromStore(normalizedPath);
+      if (staged !== null) {
+        return Buffer.isBuffer(staged)
+          ? staged
+          : Buffer.from(staged, "utf-8");
       }
     }
 
@@ -436,8 +446,8 @@ export class GitHubFS {
     } else {
       this.currentSession!.deletedFiles.add(normalizedPath);
       this.currentSession!.modifiedFiles.delete(normalizedPath);
-      // Remove from KV if it was there
-      await this.deleteFromKV(normalizedPath);
+      // Remove the staged content if there was any
+      await this.deleteFromStore(normalizedPath);
       await this.saveSessionMetadata();
     }
   }
@@ -822,12 +832,11 @@ export class GitHubFS {
     return `${Date.now()}-${Math.random().toString(36).substring(2, 15)}`;
   }
 
-  private getSessionMetadataKey(): string {
-    return `github-fs://${this.namespace}/session`;
-  }
-
-  private getFileKey(filePath: string): string {
-    return `github-fs://${this.namespace}/${this.currentSession!.id}/${filePath}`;
+  private getScope(): UncommittedChangesScope {
+    return {
+      namespace: this.namespace,
+      sessionId: this.currentSession!.id,
+    };
   }
 
   private async saveSessionMetadata(): Promise<void> {
@@ -840,55 +849,42 @@ export class GitHubFS {
       deletedFiles: Array.from(this.currentSession.deletedFiles),
     };
 
-    await this.redis.set(this.getSessionMetadataKey(), data, {
-      ex: this.KV_EXPIRY,
-    });
+    await this.store.setSession(this.namespace, data);
   }
 
-  private async writeToKV(path: string, content: Buffer | string): Promise<void> {
-    const key = this.getFileKey(path);
-    // Prefix with type indicator so we can reconstruct properly
-    const value = Buffer.isBuffer(content) 
-      ? `base64:${content.toString("base64")}` 
-      : `text:${content}`;
-    await this.redis.set(key, value, { ex: this.KV_EXPIRY });
+  private async writeToStore(
+    path: string,
+    content: StagedFileContent
+  ): Promise<void> {
+    await this.store.setFile(this.getScope(), path, content);
   }
 
-  private async getFromKV(path: string): Promise<Buffer | string | null> {
-    const key = this.getFileKey(path);
-    const value = await this.redis.get<string>(key);
-    if (value === null) return null;
-    
-    // Parse the type prefix
-    if (value.startsWith("base64:")) {
-      return Buffer.from(value.substring(7), "base64");
-    } else if (value.startsWith("text:")) {
-      return value.substring(5);
-    }
-    // Fallback for backwards compatibility (assume text)
-    return value;
+  private async readFromStore(path: string): Promise<StagedFileContent | null> {
+    return await this.store.getFile(this.getScope(), path);
   }
 
-  private async deleteFromKV(path: string): Promise<void> {
-    const key = this.getFileKey(path);
-    await this.redis.del(key);
+  private async deleteFromStore(path: string): Promise<void> {
+    await this.store.deleteFile(this.getScope(), path);
   }
 
   private async clearWorkSession(): Promise<void> {
     if (!this.currentSession) return;
 
-    // Delete all files in the session
-    const keys: string[] = [];
-    for (const filePath of this.currentSession.modifiedFiles) {
-      keys.push(this.getFileKey(filePath));
+    const scope = this.getScope();
+    const paths = Array.from(this.currentSession.modifiedFiles);
+
+    // Drop every staged file, then the session metadata
+    if (paths.length > 0) {
+      if (this.store.deleteFiles) {
+        await this.store.deleteFiles(scope, paths);
+      } else {
+        for (const path of paths) {
+          await this.store.deleteFile(scope, path);
+        }
+      }
     }
 
-    if (keys.length > 0) {
-      await this.redis.del(...keys);
-    }
-
-    // Delete session metadata
-    await this.redis.del(this.getSessionMetadataKey());
+    await this.store.deleteSession(this.namespace);
   }
 
   private async writeToGitHub(path: string, content: Buffer | string): Promise<void> {
@@ -967,5 +963,36 @@ export class GitHubFS {
       branch: this.branch,
     });
   }
+}
+
+/**
+ * The store contract and the bundled implementations, reachable from the class
+ * itself: `GitHubFS.UncommittedChangesStore`,
+ * `new GitHubFS.MemoryUncommittedChangesStore()`,
+ * `new GitHubFS.UpstashUncommittedChangesStore()`.
+ */
+export namespace GitHubFS {
+  export type UncommittedChangesStore = stores.UncommittedChangesStore;
+  export type UncommittedChangesScope = stores.UncommittedChangesScope;
+  export type StagedFileContent = stores.StagedFileContent;
+
+  export type MemoryUncommittedChangesStore =
+    stores.MemoryUncommittedChangesStore;
+  export const MemoryUncommittedChangesStore =
+    stores.MemoryUncommittedChangesStore;
+
+  export type UpstashUncommittedChangesStore =
+    stores.UpstashUncommittedChangesStore;
+  export const UpstashUncommittedChangesStore =
+    stores.UpstashUncommittedChangesStore;
+
+  export type UpstashUncommittedChangesStoreOptions =
+    stores.UpstashUncommittedChangesStoreOptions;
+  export type RedisLikeClient = stores.RedisLikeClient;
+
+  export const getDefaultUncommittedChangesStore =
+    stores.getDefaultUncommittedChangesStore;
+  export const encodeStagedFileContent = stores.encodeStagedFileContent;
+  export const decodeStagedFileContent = stores.decodeStagedFileContent;
 }
 

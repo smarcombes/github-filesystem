@@ -1,13 +1,24 @@
+import type { UncommittedChangesStore } from "./stores/UncommittedChangesStore";
+
 /**
  * Configuration options for GitHubFS
  */
 export interface GitHubFSConfig {
   /** GitHub repository in format "owner/repo" */
   repo: string;
-  /** Namespace for KV storage (used for work sessions) */
+  /** Namespace used to group work sessions in the store */
   namespace?: string;
   /** Default branch (defaults to "main") */
   branch?: string;
+  /**
+   * GitHub access token. Defaults to the `GITHUB_TOKEN` environment variable.
+   */
+  token?: string;
+  /**
+   * Where uncommitted changes are staged while in commit mode. Defaults to a
+   * process-wide in-memory store, so no external service is required.
+   */
+  store?: UncommittedChangesStore;
 }
 
 /**
@@ -16,12 +27,12 @@ export interface GitHubFSConfig {
 export enum FSMode {
   /** Write directly to GitHub on each operation */
   INSTANT = "instant",
-  /** Stage changes in KV and commit later */
+  /** Stage changes in the store and commit later */
   COMMIT = "commit",
 }
 
 /**
- * Metadata for a work session stored in KV
+ * Metadata for a work session
  */
 export interface WorkSession {
   /** Unique identifier for the work session */
@@ -35,7 +46,7 @@ export interface WorkSession {
 }
 
 /**
- * Serialized version of WorkSession for KV storage
+ * Serialized version of WorkSession, as handed to an UncommittedChangesStore
  */
 export interface WorkSessionData {
   id: string;

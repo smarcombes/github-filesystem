@@ -13,4 +13,15 @@ export {
   RmOptions,
   Dirent,
 } from "./types";
-
+export {
+  MemoryUncommittedChangesStore,
+  RedisLikeClient,
+  StagedFileContent,
+  UncommittedChangesScope,
+  UncommittedChangesStore,
+  UpstashUncommittedChangesStore,
+  UpstashUncommittedChangesStoreOptions,
+  decodeStagedFileContent,
+  encodeStagedFileContent,
+  getDefaultUncommittedChangesStore,
+} from "./stores";
