@@ -13,9 +13,12 @@
   "scripts": {
     "build": "npm run clean && tsc",
     "dev": "tsc --watch",
-    "test": "npm run build && node scripts/store-smoke-test.js",
+    "typecheck": "tsc --noEmit",
+    "typecheck:examples": "tsc --noEmit --project tsconfig.examples.json",
+    "test": "npm run build && node --test",
     "prepublishOnly": "npm run build",
-    "clean": "rm -rf dist"
+    "clean": "rm -rf dist",
+    "test:watch": "node --test --watch"
   },
   "keywords": [
     "github",

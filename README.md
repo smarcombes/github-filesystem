@@ -529,6 +529,7 @@ new GitHubFS(config: GitHubFSConfig)
 | `branch` | no | `"main"` | Branch to read from and commit to |
 | `namespace` | no | `"default"` | Groups work sessions inside the store |
 | `store` | no | process-wide memory store | Where uncommitted changes are staged |
+| `fetch` | no | global `fetch` | `fetch` used for GitHub API calls (proxies, custom runtimes, tests) |
 
 **Environment variables**
 
@@ -784,8 +785,54 @@ Store-related failures are explicit too: `UpstashUncommittedChangesStore` throws
 ```bash
 npm install
 npm run build
-npm test      # builds, then exercises both stores with no network access
+npm test                  # build, then run the test suite
+npm run test:watch        # re-run tests as you edit
+npm run typecheck         # tsc --noEmit on src
+npm run typecheck:examples # same, including examples/
 ```
+
+### Tests
+
+The suite uses the Node.js built-in test runner (`node:test`), so there is no test framework to install, and it needs **no network access and no credentials**. It lives in [`tests/`](./tests):
+
+| File | Covers |
+| --- | --- |
+| [`tests/github-fs.test.js`](./tests/github-fs.test.js) | Instant mode, commit mode, resuming, cancelling, listings, binary files, error cases |
+| [`tests/stores.test.js`](./tests/stores.test.js) | The same contract applied to every store, plus per-store details and the encoding helpers |
+| [`tests/helpers/fake-github.js`](./tests/helpers/fake-github.js) | An in-memory GitHub REST API used by the tests |
+
+GitHub interactions are tested by handing GitHubFS a `fetch` that serves an in-memory repository. Requests still go through the real Octokit client, so URLs and payloads are exercised for real, and assertions can look at what actually landed:
+
+```javascript
+const { createFakeGitHub } = require("./helpers/fake-github.js");
+
+const github = createFakeGitHub({ "README.md": "# Acme" });
+const fs = new GitHubFS({
+  repo: "acme/website",
+  token: "test-token",
+  fetch: github.fetch,
+});
+
+await fs.startWork();
+await fs.writeFile("docs/a.md", "First");
+await fs.writeFile("docs/b.md", "Second");
+await fs.commitWork("Add docs");
+
+github.commitMessages(); // ["Add docs"] — one commit, not two
+github.paths();          // ["README.md", "docs/a.md", "docs/b.md"]
+```
+
+Useful invocations while working on a change:
+
+```bash
+node --test tests/stores.test.js                  # one file
+node --test --test-name-pattern "binary"          # one test by name
+node --test --experimental-test-coverage           # with coverage
+```
+
+### Testing your own code against GitHubFS
+
+The `fetch` option is part of the public config, so you can do the same thing in your project: point GitHubFS at a fake or recorded GitHub API and assert on the commits your code produces, with no repository and no token involved. If you would rather not fake the API, inject a `GitHubFS` instance into your code and stub the handful of methods you use, or point it at a scratch repository with a fine-grained PAT limited to that repository.
 
 ## License
 
