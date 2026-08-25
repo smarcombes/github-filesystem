@@ -15,6 +15,11 @@ export interface GitHubFSConfig {
    */
   token?: string;
   /**
+   * `fetch` implementation used for GitHub API calls. Defaults to the global
+   * one. Useful behind a proxy, on a custom runtime, or in tests.
+   */
+  fetch?: typeof globalThis.fetch;
+  /**
    * Where uncommitted changes are staged while in commit mode. Defaults to a
    * process-wide in-memory store, so no external service is required.
    */
