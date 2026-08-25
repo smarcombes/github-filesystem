@@ -21,6 +21,15 @@ import {
   UncommittedChangesStore,
 } from "./stores/UncommittedChangesStore";
 
+/** An entry of a tree sent to the GitHub git data API */
+type TreeEntry = {
+  path: string;
+  mode: "100644" | "100755" | "040000" | "160000" | "120000";
+  type: "blob" | "tree" | "commit";
+  sha?: string;
+  content?: string;
+};
+
 /**
  * GitHubFS - Interact with GitHub repositories like a file system
  *
@@ -60,6 +69,7 @@ export class GitHubFS {
 
     this.octokit = new Octokit({
       auth: githubToken,
+      ...(config.fetch ? { request: { fetch: config.fetch } } : {}),
     });
 
     // Stage uncommitted changes in memory unless another store is provided
@@ -170,13 +180,7 @@ export class GitHubFS {
     const baseTreeSha = currentCommit.tree.sha;
 
     // Build the tree with all changes
-    const tree: Array<{
-      path: string;
-      mode: "100644" | "100755" | "040000" | "160000" | "120000";
-      type: "blob" | "tree" | "commit";
-      sha?: string;
-      content?: string;
-    }> = [];
+    const tree: TreeEntry[] = [];
 
     // If we have deletions, we need to rebuild the entire tree without base_tree
     // because the GitHub API doesn't support deleting files when using base_tree
@@ -212,14 +216,9 @@ export class GitHubFS {
 
       // Add modified files with their new content
       for (const filePath of session.modifiedFiles) {
-        const content = await this.readFromStore(filePath);
-        if (content !== null) {
-          tree.push({
-            path: filePath,
-            mode: "100644",
-            type: "blob",
-            content: typeof content === "string" ? content : content.toString("base64"),
-          });
+        const entry = await this.buildTreeEntry(filePath);
+        if (entry) {
+          tree.push(entry);
         }
       }
 
@@ -250,14 +249,9 @@ export class GitHubFS {
       // No deletions, we can use base_tree for efficiency
       // Add modified files
       for (const filePath of session.modifiedFiles) {
-        const content = await this.readFromStore(filePath);
-        if (content !== null) {
-          tree.push({
-            path: filePath,
-            mode: "100644",
-            type: "blob",
-            content: typeof content === "string" ? content : content.toString("base64"),
-          });
+        const entry = await this.buildTreeEntry(filePath);
+        if (entry) {
+          tree.push(entry);
         }
       }
 
@@ -885,6 +879,32 @@ export class GitHubFS {
     }
 
     await this.store.deleteSession(this.namespace);
+  }
+
+  /**
+   * Turn a staged file into a tree entry, or null when nothing is staged.
+   *
+   * Inline tree content is interpreted as UTF-8 by GitHub, so binary files go
+   * through a base64 blob instead.
+   */
+  private async buildTreeEntry(filePath: string): Promise<TreeEntry | null> {
+    const content = await this.readFromStore(filePath);
+    if (content === null) {
+      return null;
+    }
+
+    if (typeof content === "string") {
+      return { path: filePath, mode: "100644", type: "blob", content };
+    }
+
+    const { data: blob } = await this.octokit.git.createBlob({
+      owner: this.owner,
+      repo: this.repoName,
+      content: content.toString("base64"),
+      encoding: "base64",
+    });
+
+    return { path: filePath, mode: "100644", type: "blob", sha: blob.sha };
   }
 
   private async writeToGitHub(path: string, content: Buffer | string): Promise<void> {
