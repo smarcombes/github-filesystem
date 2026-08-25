@@ -11,13 +11,13 @@ importers:
       '@octokit/rest':
         specifier: ^20.1.2
         version: 20.1.2
-      '@upstash/redis':
-        specifier: ^1.35.7
-        version: 1.35.7
     devDependencies:
       '@types/node':
         specifier: ^20.10.0
         version: 20.19.25
+      '@upstash/redis':
+        specifier: ^1.35.7
+        version: 1.35.7
       dotenv:
         specifier: ^16.3.1
         version: 16.6.1

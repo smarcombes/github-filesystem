@@ -7,7 +7,7 @@ import { GitHubFS, FSMode } from "../src";
 async function completeDemo() {
   console.log("🚀 GitHubFS Complete Demo\n");
 
-  // Initialize (credentials loaded from environment variables)
+  // Initialize (GITHUB_TOKEN read from the environment, changes staged in memory)
   const fs = new GitHubFS({
     repo: process.env.GITHUB_REPO || "owner/repo",
     namespace: "demo",
@@ -57,7 +57,7 @@ async function completeDemo() {
   console.log("   Session ID:", fs.getCurrentSessionId());
 
   // Write multiple files
-  console.log("\n2. Writing multiple files (staged in KV)...");
+  console.log("\n2. Writing multiple files (staged in the store)...");
   await fs.writeFile("demo/commit1.txt", "First file");
   await fs.writeFile("demo/commit2.txt", "Second file");
   await fs.writeFile("demo/commit3.txt", "Third file");

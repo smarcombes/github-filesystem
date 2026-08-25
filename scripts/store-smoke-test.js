@@ -40,6 +40,39 @@ class FakeRedis {
   }
 }
 
+/** A store implementing only the required members (no batch delete). */
+class MinimalStore {
+  constructor() {
+    this.sessions = new Map();
+    this.files = new Map();
+  }
+
+  async getSession(namespace) {
+    return this.sessions.get(namespace) || null;
+  }
+
+  async setSession(namespace, session) {
+    this.sessions.set(namespace, session);
+  }
+
+  async deleteSession(namespace) {
+    this.sessions.delete(namespace);
+  }
+
+  async getFile(scope, path) {
+    const key = `${scope.namespace}/${scope.sessionId}/${path}`;
+    return this.files.has(key) ? this.files.get(key) : null;
+  }
+
+  async setFile(scope, path, content) {
+    this.files.set(`${scope.namespace}/${scope.sessionId}/${path}`, content);
+  }
+
+  async deleteFile(scope, path) {
+    this.files.delete(`${scope.namespace}/${scope.sessionId}/${path}`);
+  }
+}
+
 async function testStore(label, makeStore) {
   const store = makeStore();
 
@@ -124,6 +157,14 @@ async function main() {
   await testStore(
     "store reached through the GitHubFS namespace",
     () => new GitHubFS.MemoryUncommittedChangesStore()
+  );
+
+  const minimal = new MinimalStore();
+  await testStore("custom store without deleteFiles", () => minimal);
+  assert.strictEqual(
+    minimal.files.size,
+    0,
+    "GitHubFS must fall back to deleteFile when deleteFiles is absent"
   );
 
   // Upstash is only required when the store actually needs to build a client

@@ -1,134 +1,406 @@
 # github-filesystem
 
-A TypeScript library that allows you to interact with GitHub repositories like a file system. Supports both instant mode (direct writes to GitHub) and commit mode (stage changes in Upstash KV before committing).
+A TypeScript library that lets you work with a GitHub repository like a file system. Write straight to GitHub, or stage a batch of changes and land them as a single commit.
+
+Nothing but a GitHub token is required. Staged changes are kept in memory by default; Upstash KV (or any backend you like) is opt-in.
 
 ## Features
 
-- 🚀 **Instant Mode**: Write directly to GitHub on each operation
-- 📦 **Commit Mode**: Stage multiple changes and commit them together
-- 💾 **Resume Work**: Resume interrupted work sessions from Upstash KV
-- 🔄 **Full File System API**: `writeFile`, `readFile`, `readdir`, `mkdir`, `deleteFile`
-- 📁 **Node.js fs Compatible**: Drop-in replacement for `fs.promises` API
-- 🔁 **Callback Support**: Works with both promises and callbacks
-- ⏰ **Auto-expiry**: Work sessions automatically expire after 30 days
+- 🚀 **Instant mode**: every write is its own commit on GitHub
+- 📦 **Commit mode**: stage many changes, commit them together
+- 🔌 **Pluggable store**: staged changes live in memory by default, in Upstash KV, or in a store you write yourself
+- 💾 **Resume work**: pick an interrupted session back up (with a store that outlives the process)
+- 📁 **Node.js `fs` compatible**: drop-in replacement for most of `fs.promises`
+- 🔁 **Callbacks too**: promise and callback flavours of every operation
+- 🔑 **Bring your own auth**: a PAT from the environment, a token you pass in, or a short-lived token from Vercel Connect
 
 ## Installation
 
 ```bash
-npm install github-filesystem
+npm install @smarcombes/github-filesystem
 ```
 
-## Prerequisites
+That is all you need. `@upstash/redis` is an **optional** peer dependency, only required if you choose the Upstash store:
 
-You'll need:
-1. A GitHub personal access token with repo permissions
-2. An Upstash Redis database (for commit mode)
+```bash
+npm install @upstash/redis   # only for UpstashUncommittedChangesStore
+```
 
-**Important**: Credentials are read from environment variables:
-- `GITHUB_TOKEN` - GitHub personal access token
-- `UPSTASH_REDIS_REST_URL` - Upstash Redis REST URL
-- `UPSTASH_REDIS_REST_TOKEN` - Upstash Redis REST token
-
-## Usage
-
-### Basic Setup
+## Quick start
 
 ```typescript
-import { GitHubFS } from "github-filesystem";
+import { GitHubFS } from "@smarcombes/github-filesystem";
 
-// Credentials are automatically read from environment variables:
-// - GITHUB_TOKEN
-// - UPSTASH_REDIS_REST_URL
-// - UPSTASH_REDIS_REST_TOKEN
+// Reads GITHUB_TOKEN from the environment. No other service required.
+const fs = new GitHubFS({ repo: "acme/website" });
+
+// Instant mode: this creates a commit right away
+await fs.writeFile("docs/hello.md", "# Hello World");
+
+const content = await fs.readFile("docs/hello.md");
+console.log(content.toString());
+```
+
+Batching changes into one commit is just as simple, and still needs no external service:
+
+```typescript
+await fs.startWork(); // staged in memory from here on
+
+await fs.writeFile("docs/a.md", "First");
+await fs.writeFile("docs/b.md", "Second");
+await fs.deleteFile("docs/old.md");
+
+await fs.commitWork("Refresh the docs"); // one commit with all three changes
+```
+
+## Getting a GitHub token
+
+GitHubFS talks to the GitHub REST API, so it needs a token that may read and write repository contents. It takes the token from `config.token`, falling back to the `GITHUB_TOKEN` environment variable:
+
+```typescript
+// From the environment (GITHUB_TOKEN)
+const fs = new GitHubFS({ repo: "acme/website" });
+
+// Or passed explicitly (secret manager, database, per-tenant setting, ...)
+const fs = new GitHubFS({ repo: "acme/website", token: myToken });
+```
+
+You have three practical ways to get that token.
+
+### Option 1 — Fine-grained personal access token (recommended for scripts)
+
+Scoped to the exact repositories you name, and the option to prefer for anything you run yourself.
+
+1. Go to [github.com/settings/personal-access-tokens](https://github.com/settings/personal-access-tokens) (**Settings → Developer settings → Personal access tokens → Fine-grained tokens**).
+2. Select **Generate new token**.
+3. Pick the **Resource owner** (you, or the organization that owns the repository).
+4. Under **Repository access**, choose **Only select repositories** and pick the repositories GitHubFS will touch.
+5. Under **Repository permissions**, set:
+   - **Contents**: *Read and write* — required for reading files, committing and deleting.
+   - **Metadata**: *Read-only* — GitHub selects this automatically.
+6. Generate the token and copy it. It starts with `github_pat_`.
+
+> Organization-owned repositories may require an owner to approve the token before it works.
+
+```bash
+# .env
+GITHUB_TOKEN=github_pat_11ABCDEFG0123456789_abcdefghijklmnopqrstuvwxyzABCDEF
+```
+
+```typescript
+import "dotenv/config";
+import { GitHubFS } from "@smarcombes/github-filesystem";
+
+const fs = new GitHubFS({ repo: "acme/website" });
+await fs.writeFile("notes.md", "Written with a fine-grained PAT");
+```
+
+### Option 2 — Classic personal access token
+
+Older, coarser (it covers every repository you can access), but still the quickest thing to create.
+
+1. Go to [github.com/settings/tokens](https://github.com/settings/tokens) (**Settings → Developer settings → Personal access tokens → Tokens (classic)**).
+2. Select **Generate new token (classic)**.
+3. Tick the **repo** scope (or only **public_repo** if you exclusively touch public repositories).
+4. Generate the token and copy it. It starts with `ghp_`.
+
+```bash
+# .env
+GITHUB_TOKEN=ghp_abcdefghijklmnopqrstuvwxyz0123456789
+```
+
+### Option 3 — Vercel Connect (recommended for deployed apps and agents)
+
+[Vercel Connect](https://vercel.com/docs/connect) mints **short-lived** GitHub tokens at runtime, so no GitHub credential ever sits in your environment variables. You create a GitHub connector once for your team, then ask for a token when you need one. Details: [Connect + GitHub](https://vercel.com/connect/github), [Quickstart](https://vercel.com/docs/connect/quickstart), [Tokens](https://vercel.com/docs/connect/concepts/tokens).
+
+Set it up once, from the project that will use it:
+
+```bash
+npm install @vercel/connect
+
+vercel link                                     # link the directory to a Vercel project
+vercel connect create github --name acme-github  # create the GitHub connector
+vercel env pull                                 # writes VERCEL_OIDC_TOKEN to .env.local
+```
+
+On Vercel, the SDK authenticates with the OIDC token that Vercel injects automatically; locally it uses the one `vercel env pull` wrote (re-run it when it expires).
+
+Then mint a token and hand it to GitHubFS:
+
+```typescript
+import { getToken } from "@vercel/connect";
+import { GitHubFS } from "@smarcombes/github-filesystem";
+
+export async function POST(request: Request) {
+  // App-subject tokens act as the connector itself: no end-user consent needed
+  const token = await getToken("github/acme-github", {
+    subject: { type: "app" },
+  });
+
+  const fs = new GitHubFS({ repo: "acme/website", token });
+
+  await fs.startWork();
+  await fs.writeFile("content/post.md", "# Published from an agent");
+  await fs.commitWork("Publish new post");
+
+  return new Response("ok");
+}
+```
+
+Notes that matter in practice:
+
+- **Mint per request.** Connect tokens expire, so build the `GitHubFS` instance where you use it rather than keeping one for the lifetime of the process. `getToken` caches in-process and refreshes automatically, so this is cheap.
+- **Never persist the token** in a long-lived environment variable.
+- **Multiple organizations?** Pass `installationId` to target a specific GitHub organization: `getToken("github/acme-github", { subject: { type: "app" }, installationId: "inst_..." })`.
+- **Acting as a user** instead of the app: use `subject: { type: "user", id: yourUserId }`, and handle `UserAuthorizationRequiredError` by sending the user through `startAuthorization` once.
+- **Outside Vercel** (CI, your laptop without OIDC): pass a Vercel access token through `getToken`'s `vercelToken` option.
+
+### Which one should I use?
+
+| Situation | Use |
+| --- | --- |
+| Local script, cron job, CI you control | Fine-grained PAT |
+| Quick experiment, many repositories | Classic PAT |
+| App or agent deployed on Vercel | Vercel Connect |
+| Running inside GitHub Actions | The workflow's built-in `GITHUB_TOKEN`, with `permissions: contents: write` |
+
+## Choosing a store
+
+While in commit mode, changes have to live somewhere until you call `commitWork()`. That somewhere is an `UncommittedChangesStore`, and it is fully pluggable.
+
+```typescript
+const fs = new GitHubFS({
+  repo: "acme/website",
+  namespace: "docs-bot", // groups sessions inside the store
+  store: myStore,        // optional
+});
+```
+
+Instant mode never touches the store at all.
+
+### Default: in-memory (no setup)
+
+Leave `store` out and GitHubFS uses a process-wide in-memory store:
+
+```typescript
+const fs = new GitHubFS({ repo: "acme/website" });
+
+await fs.startWork();
+await fs.writeFile("docs/a.md", "staged in memory");
+await fs.commitWork("Add a.md");
+```
+
+- Every `GitHubFS` in the process shares it, so one instance can `resumeWork()` a session another one started with the same `namespace`.
+- Staged changes disappear when the process exits, and are invisible to other processes or machines.
+
+Want an isolated store instead of the shared one (in tests, for example)? Create your own:
+
+```typescript
+import { GitHubFS, MemoryUncommittedChangesStore } from "@smarcombes/github-filesystem";
 
 const fs = new GitHubFS({
-  repo: "owner/repo-name",
-  namespace: "my-project", // Used to organize work sessions
-  branch: "main", // Optional, defaults to "main"
+  repo: "acme/website",
+  store: new MemoryUncommittedChangesStore(),
 });
 ```
 
-### Instant Mode
+### Upstash KV (sessions that outlive the process)
 
-In instant mode, every operation immediately writes to GitHub:
+Reach for this when a session must survive a restart or be shared: serverless functions, several workers, or a long job resumed later.
+
+```bash
+npm install @upstash/redis
+```
+
+```bash
+# .env — create a database at https://console.upstash.com and copy the REST credentials
+UPSTASH_REDIS_REST_URL=https://your-db.upstash.io
+UPSTASH_REDIS_REST_TOKEN=your_upstash_token
+```
 
 ```typescript
-// Write a file (creates a commit)
-await fs.writeFile("docs/README.md", "# Hello World");
+import { GitHubFS, UpstashUncommittedChangesStore } from "@smarcombes/github-filesystem";
 
-// Read a file
-const content = await fs.readFile("docs/README.md");
-console.log(content.toString());
-
-// List directory contents
-const entries = await fs.readdir("docs");
-entries.forEach(entry => {
-  console.log(`${entry.name} (${entry.type})`);
+const fs = new GitHubFS({
+  repo: "acme/website",
+  namespace: "docs-bot",
+  store: new UpstashUncommittedChangesStore(), // reads the env vars above
 });
 
-// Create a directory
+// Later, in another process or another lambda invocation:
+const resumed = await fs.resumeWork();
+```
+
+Credentials can also be passed explicitly, or you can hand over a client you already built:
+
+```typescript
+import { Redis } from "@upstash/redis";
+
+new UpstashUncommittedChangesStore({
+  url: process.env.MY_KV_URL,
+  token: process.env.MY_KV_TOKEN,
+});
+
+new UpstashUncommittedChangesStore({
+  redis: Redis.fromEnv(), // any client with get/set/del works
+});
+```
+
+**Options**
+
+| Option | Default | Description |
+| --- | --- | --- |
+| `redis` | built from `url`/`token` | An existing client. Skips loading `@upstash/redis` entirely. |
+| `url` | `UPSTASH_REDIS_REST_URL`, then `KV_REST_API_URL` | Upstash REST URL. |
+| `token` | `UPSTASH_REDIS_REST_TOKEN`, then `KV_REST_API_TOKEN` | Upstash REST token. |
+| `ttlSeconds` | `2592000` (30 days) | Expiry set on every key. |
+| `keyPrefix` | `github-fs://` | Prefix for every key written. |
+
+Keys are laid out as `{keyPrefix}{namespace}/session` for session metadata and `{keyPrefix}{namespace}/{sessionId}/{filePath}` for staged files.
+
+### Your own store
+
+Implement `GitHubFS.UncommittedChangesStore` (also exported as `UncommittedChangesStore`) and pass it in. Anything works: Redis, Postgres, S3, the local disk, a KV binding.
+
+```typescript
+import {
+  GitHubFS,
+  encodeStagedFileContent,
+  decodeStagedFileContent,
+  type StagedFileContent,
+  type UncommittedChangesScope,
+  type WorkSessionData,
+} from "@smarcombes/github-filesystem";
+
+class RedisStore implements GitHubFS.UncommittedChangesStore {
+  constructor(private redis: MyRedisClient) {}
+
+  // --- session metadata, one per namespace ---
+  async getSession(namespace: string): Promise<WorkSessionData | null> {
+    const raw = await this.redis.get(`session:${namespace}`);
+    return raw ? (JSON.parse(raw) as WorkSessionData) : null;
+  }
+
+  async setSession(namespace: string, session: WorkSessionData): Promise<void> {
+    await this.redis.set(`session:${namespace}`, JSON.stringify(session));
+  }
+
+  async deleteSession(namespace: string): Promise<void> {
+    await this.redis.del(`session:${namespace}`);
+  }
+
+  // --- staged file contents ---
+  async getFile(
+    scope: UncommittedChangesScope,
+    path: string
+  ): Promise<StagedFileContent | null> {
+    const raw = await this.redis.get(this.key(scope, path));
+    // The helpers keep text as text and binary as a Buffer
+    return raw === null ? null : decodeStagedFileContent(raw);
+  }
+
+  async setFile(
+    scope: UncommittedChangesScope,
+    path: string,
+    content: StagedFileContent
+  ): Promise<void> {
+    await this.redis.set(this.key(scope, path), encodeStagedFileContent(content));
+  }
+
+  async deleteFile(
+    scope: UncommittedChangesScope,
+    path: string
+  ): Promise<void> {
+    await this.redis.del(this.key(scope, path));
+  }
+
+  // Optional: batch delete. Omit it and GitHubFS deletes one by one.
+  async deleteFiles(
+    scope: UncommittedChangesScope,
+    paths: string[]
+  ): Promise<void> {
+    await this.redis.del(...paths.map((path) => this.key(scope, path)));
+  }
+
+  private key(scope: UncommittedChangesScope, path: string): string {
+    return `file:${scope.namespace}:${scope.sessionId}:${path}`;
+  }
+}
+
+const fs = new GitHubFS({ repo: "acme/website", store: new RedisStore(client) });
+```
+
+Contract in brief:
+
+| Member | Required | Contract |
+| --- | --- | --- |
+| `getSession(namespace)` | yes | The resumable session for that namespace, or `null`. |
+| `setSession(namespace, session)` | yes | Persist session metadata, replacing any previous one. |
+| `deleteSession(namespace)` | yes | Forget the session metadata. |
+| `getFile(scope, path)` | yes | Staged content, or `null` when not staged. Return the same kind (`Buffer` or `string`) that was written. |
+| `setFile(scope, path, content)` | yes | Stage content, replacing anything already staged for that path. |
+| `deleteFile(scope, path)` | yes | Unstage a path. Unstaging a path that is not staged is not an error. |
+| `deleteFiles(scope, paths)` | no | Batch version of `deleteFile`. |
+
+`scope` is `{ namespace, sessionId }`. `encodeStagedFileContent` / `decodeStagedFileContent` are exported so string-only backends can round-trip binary files without inventing their own encoding.
+
+Everything is reachable from the class too, if you prefer one import: `GitHubFS.UncommittedChangesStore`, `GitHubFS.MemoryUncommittedChangesStore`, `GitHubFS.UpstashUncommittedChangesStore`, `GitHubFS.getDefaultUncommittedChangesStore()`.
+
+## Modes
+
+### Instant mode
+
+Every operation hits the GitHub API immediately, and every write or delete creates its own commit. This is the mode a fresh `GitHubFS` starts in.
+
+```typescript
+await fs.writeFile("docs/README.md", "# Hello World");
+
+const content = await fs.readFile("docs/README.md");
+
+const entries = await fs.readdir("docs");
+entries.forEach((entry) => console.log(`${entry.name} (${entry.type})`));
+
 await fs.mkdir("src/components", { recursive: true });
 
-// Delete a file (creates a commit)
 await fs.deleteFile("old-file.txt");
 ```
 
-### Commit Mode
+### Commit mode
 
-In commit mode, changes are staged in Upstash KV and committed together:
+Between `startWork()` and `commitWork()`, changes are staged in the store and reads see your staged version first:
 
 ```typescript
-// Start a work session
 const sessionId = await fs.startWork();
-console.log(`Started work session: ${sessionId}`);
 
-// Make multiple changes (all staged in KV)
 await fs.writeFile("file1.txt", "Content 1");
 await fs.writeFile("file2.txt", "Content 2");
 await fs.mkdir("new-folder", { recursive: true });
 await fs.deleteFile("old-file.txt");
 
-// Read operations check KV first, then GitHub
-const content = await fs.readFile("file1.txt");
+const content = await fs.readFile("file1.txt"); // reads the staged copy
 
-// Commit all changes as a single commit
 await fs.commitWork("Add multiple files and reorganize structure");
 ```
 
-### Resume Work
-
-Resume an interrupted work session:
+### Resuming and cancelling
 
 ```typescript
-// Try to resume the last work session for this namespace
+// Resume the last session for this namespace, if any
 const sessionId = await fs.resumeWork();
 
 if (sessionId) {
-  console.log(`Resumed work session: ${sessionId}`);
-  
-  // Continue making changes
   await fs.writeFile("another-file.txt", "More content");
-  
-  // Commit when done
   await fs.commitWork("Complete the interrupted work");
-} else {
-  console.log("No previous work session found");
 }
 ```
 
-### Cancel Work
-
-Cancel a work session without committing:
-
 ```typescript
 await fs.startWork();
-
-// Make some changes...
 await fs.writeFile("temp.txt", "Temporary content");
-
-// Decide not to commit
-await fs.cancelWork(); // All staged changes are discarded
+await fs.cancelWork(); // staged changes are discarded, nothing is committed
 ```
+
+`resumeWork()` across processes needs a store that outlives the process (Upstash, or your own). With the default memory store it only works within the same process.
 
 ## Node.js fs Compatible API
 
@@ -139,7 +411,7 @@ GitHubFS implements a Node.js `fs`-compatible API, making it a drop-in replaceme
 All methods return Promises and work exactly like Node.js `fs.promises`:
 
 ```typescript
-import { GitHubFS } from "github-filesystem";
+import { GitHubFS } from "@smarcombes/github-filesystem";
 
 const fs = new GitHubFS({ repo: "owner/repo" });
 
@@ -221,7 +493,7 @@ You can use GitHubFS as a drop-in replacement for `fs.promises`:
 import { promises as fs } from "fs";
 
 // After (using GitHubFS)
-import { GitHubFS } from "github-filesystem";
+import { GitHubFS } from "@smarcombes/github-filesystem";
 const fs = new GitHubFS({ repo: "owner/repo" });
 
 // All your existing code works the same!
@@ -241,14 +513,21 @@ new GitHubFS(config: GitHubFSConfig)
 ```
 
 **Config Options:**
-- `repo`: GitHub repository in format "owner/repo"
-- `namespace`: Namespace for organizing work sessions
-- `branch`: Git branch to work with (default: "main")
 
-**Environment Variables (Required):**
-- `GITHUB_TOKEN`: GitHub personal access token
-- `UPSTASH_REDIS_REST_URL`: Upstash Redis REST URL
-- `UPSTASH_REDIS_REST_TOKEN`: Upstash Redis REST token
+| Option | Required | Default | Description |
+| --- | --- | --- | --- |
+| `repo` | yes | — | Repository as `"owner/repo"` |
+| `token` | no | `process.env.GITHUB_TOKEN` | GitHub access token |
+| `branch` | no | `"main"` | Branch to read from and commit to |
+| `namespace` | no | `"default"` | Groups work sessions inside the store |
+| `store` | no | process-wide memory store | Where uncommitted changes are staged |
+
+**Environment variables**
+
+| Variable | When it is used |
+| --- | --- |
+| `GITHUB_TOKEN` | Whenever `config.token` is not set |
+| `UPSTASH_REDIS_REST_URL` / `UPSTASH_REDIS_REST_TOKEN` | Only by `UpstashUncommittedChangesStore` when it builds its own client (`KV_REST_API_URL` / `KV_REST_API_TOKEN` also accepted) |
 
 ### Mode Management
 
@@ -270,13 +549,16 @@ Get the current mode ("instant" or "commit").
 #### `getCurrentSessionId(): string | null`
 Get the current work session ID (if in commit mode).
 
+#### `getStore(): UncommittedChangesStore`
+Get the store staging uncommitted changes for this instance.
+
 ### File Operations (fs.promises compatible)
 
 #### `readFile(path: string, options?: ReadFileOptions): Promise<Buffer>`
-Read a file. In commit mode, checks KV first, then falls back to GitHub.
+Read a file. In commit mode, checks the store first, then falls back to GitHub.
 
 #### `writeFile(path: string, content: Buffer | string, options?: WriteFileOptions): Promise<void>`
-Write a file. In instant mode, creates a commit immediately. In commit mode, stages the change in KV.
+Write a file. In instant mode, creates a commit immediately. In commit mode, stages the change in the store.
 
 #### `appendFile(path: string, data: string | Buffer, options?: WriteFileOptions): Promise<void>`
 Append to a file. Creates the file if it doesn't exist.
@@ -344,87 +626,103 @@ All promise-based methods have callback equivalents:
 These methods throw an error:
 - `readFileSync()`, `writeFileSync()`, `readdirSync()`, `statSync()`, `mkdirSync()`, `unlinkSync()`, `rmdirSync()`, `existsSync()`
 
+### Store Exports
+
+| Export | Kind | Description |
+| --- | --- | --- |
+| `UncommittedChangesStore` | interface | The store contract (`GitHubFS.UncommittedChangesStore`) |
+| `UncommittedChangesScope` | type | `{ namespace, sessionId }` passed to file methods |
+| `StagedFileContent` | type | `Buffer \| string` |
+| `MemoryUncommittedChangesStore` | class | In-memory store |
+| `getDefaultUncommittedChangesStore()` | function | The process-wide memory store used by default |
+| `UpstashUncommittedChangesStore` | class | Upstash KV store |
+| `UpstashUncommittedChangesStoreOptions` | type | Its constructor options |
+| `RedisLikeClient` | interface | Minimal `get`/`set`/`del` client the Upstash store accepts |
+| `encodeStagedFileContent` / `decodeStagedFileContent` | functions | Round-trip text or binary content through a string-only backend |
+
 ## How It Works
 
-### Instant Mode
-- Each operation directly interacts with the GitHub API
-- Every write/delete creates a new commit
-- Simple but creates many commits
+### Instant mode
+- Each operation calls the GitHub API directly
+- Every write or delete creates a new commit
+- Simple, but produces a lot of commits
 
-### Commit Mode
-- Changes are stored in Upstash KV with a 30-day expiry
-- KV keys are prefixed with `{namespace}/{sessionId}/{filepath}`
-- Session metadata tracks modified and deleted files
-- `commitWork()` creates a single commit with all changes
-- Read operations check KV first (for staged changes), then GitHub
+### Commit mode
+- Staged content goes to the configured store, keyed by `{namespace}/{sessionId}/{filePath}`
+- Session metadata tracks which files were modified and which were deleted
+- `commitWork()` builds a single commit containing everything (rebuilding the tree when there are deletions, since the GitHub API cannot delete through `base_tree`)
+- Reads check the store first, then fall back to GitHub
+- The store is emptied once the commit lands, or when you cancel
 
-### Resume Functionality
-- Session metadata is stored at `{namespace}/session`
-- `resumeWork()` retrieves the last session for the namespace
-- Allows continuing work after interruptions or across different environments
+### Resuming
+- Session metadata is stored per namespace, so `resumeWork()` finds the last session for that namespace
+- With the default memory store this works within the process; with Upstash (or your own store) it works across processes and machines
 
 ## Examples
 
-### Example 1: Batch Updates
+Runnable examples live in [`examples/`](./examples):
+
+| File | What it covers |
+| --- | --- |
+| [`basic-usage.ts`](./examples/basic-usage.ts) | Instant mode, commit mode, resuming |
+| [`stores.ts`](./examples/stores.ts) | Default, memory, Upstash and a custom disk-backed store |
+| [`github-token.ts`](./examples/github-token.ts) | PAT from the environment, PAT passed in, Vercel Connect |
+| [`batch-updates.ts`](./examples/batch-updates.ts) | Many edits in a single commit |
+| [`safe-refactoring.ts`](./examples/safe-refactoring.ts) | Commit only when validation passes |
+| [`fs-compatible-api.ts`](./examples/fs-compatible-api.ts) | The `fs.promises` and callback surface |
+| [`complete-demo.ts`](./examples/complete-demo.ts) | Everything, end to end |
+
+### Batch updates
 
 ```typescript
-const fs = new GitHubFS({ /* config */ });
+const fs = new GitHubFS({ repo: "acme/website" });
 
 await fs.startWork();
 
-// Update multiple documentation files
-const files = ["README.md", "CONTRIBUTING.md", "LICENSE"];
-for (const file of files) {
+for (const file of ["README.md", "CONTRIBUTING.md", "LICENSE"]) {
   const content = await fs.readFile(file);
-  const updated = content.toString().replace("2023", "2024");
-  await fs.writeFile(file, updated);
+  await fs.writeFile(file, content.toString().replace("2023", "2024"));
 }
 
 await fs.commitWork("Update copyright year to 2024");
 ```
 
-### Example 2: Safe Experimentation
+### Commit only if it validates
 
 ```typescript
-const fs = new GitHubFS({ /* config */ });
-
 await fs.startWork();
 
 try {
-  // Try some changes
   await fs.writeFile("config.json", JSON.stringify(newConfig));
   await fs.deleteFile("old-config.json");
-  
-  // Test if everything works...
-  const valid = await validateConfig();
-  
-  if (valid) {
+
+  if (await validateConfig()) {
     await fs.commitWork("Update configuration");
   } else {
-    await fs.cancelWork(); // Rollback
+    await fs.cancelWork();
   }
 } catch (error) {
-  await fs.cancelWork(); // Rollback on error
+  await fs.cancelWork();
   throw error;
 }
 ```
 
-### Example 3: Long-Running Tasks
+### Long-running task, resumed across invocations
 
 ```typescript
-const fs = new GitHubFS({ /* config */ });
+import { GitHubFS, UpstashUncommittedChangesStore } from "@smarcombes/github-filesystem";
 
-// Start or resume work
-let sessionId = await fs.resumeWork();
-if (!sessionId) {
-  sessionId = await fs.startWork();
-}
+const fs = new GitHubFS({
+  repo: "acme/website",
+  namespace: "nightly-import",
+  store: new UpstashUncommittedChangesStore(), // survives restarts
+});
 
-// Process files incrementally
+const sessionId = (await fs.resumeWork()) ?? (await fs.startWork());
+
 for (const file of largeFileList) {
   await processAndWrite(fs, file);
-  
-  // Can stop and resume later...
+  // The process can die here and pick up where it left off
 }
 
 await fs.commitWork("Process all files");
@@ -432,22 +730,18 @@ await fs.commitWork("Process all files");
 
 ## Environment Variables
 
-Credentials are automatically loaded from environment variables. Set them in your `.env` file or environment:
+Only `GITHUB_TOKEN` is needed for the default setup. See [`example.env`](./example.env).
 
 ```bash
-# .env file
-GITHUB_TOKEN=ghp_your_github_token
-UPSTASH_REDIS_REST_URL=https://your-redis.upstash.io
+# .env — required (unless you pass `token` yourself)
+GITHUB_TOKEN=github_pat_your_token
+
+# Optional: used by the examples
+GITHUB_REPO=owner/repo
+
+# Optional: only for UpstashUncommittedChangesStore
+UPSTASH_REDIS_REST_URL=https://your-db.upstash.io
 UPSTASH_REDIS_REST_TOKEN=your_upstash_token
-```
-
-Then use the class:
-
-```typescript
-const fs = new GitHubFS({
-  repo: process.env.GITHUB_REPO || "owner/repo",
-  namespace: process.env.NAMESPACE || "default",
-});
 ```
 
 ## Error Handling
@@ -467,12 +761,23 @@ try {
 }
 ```
 
+Store-related failures are explicit too: `UpstashUncommittedChangesStore` throws when credentials are missing, and when `@upstash/redis` is not installed and no `redis` client was provided.
+
 ## Limitations
 
 - GitHub API rate limits apply (5000 requests/hour for authenticated requests)
 - Maximum file size: 100 MB (GitHub limit)
-- Upstash KV expiry: 30 days maximum
+- The default memory store does not survive the process; use Upstash or your own store when it must
+- `UpstashUncommittedChangesStore` expires keys after 30 days by default (`ttlSeconds`)
 - Empty directories are not supported (GitHub limitation) - use `.gitkeep` files
+
+## Development
+
+```bash
+npm install
+npm run build
+npm test      # builds, then exercises both stores with no network access
+```
 
 ## License
 
@@ -481,4 +786,3 @@ MIT
 ## Contributing
 
 Contributions are welcome! Please open an issue or submit a pull request.
-
