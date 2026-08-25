@@ -59,10 +59,10 @@ GitHubFS talks to the GitHub REST API, so it needs a token that may read and wri
 
 ```typescript
 // From the environment (GITHUB_TOKEN)
-const fs = new GitHubFS({ repo: "acme/website" });
+const fromEnv = new GitHubFS({ repo: "acme/website" });
 
 // Or passed explicitly (secret manager, database, per-tenant setting, ...)
-const fs = new GitHubFS({ repo: "acme/website", token: myToken });
+const explicit = new GitHubFS({ repo: "acme/website", token: myToken });
 ```
 
 You have three practical ways to get that token.
@@ -272,6 +272,13 @@ import {
   type WorkSessionData,
 } from "@smarcombes/github-filesystem";
 
+// Whatever client your backend gives you
+type MyRedisClient = {
+  get(key: string): Promise<string | null>;
+  set(key: string, value: string): Promise<unknown>;
+  del(...keys: string[]): Promise<unknown>;
+};
+
 class RedisStore implements GitHubFS.UncommittedChangesStore {
   constructor(private redis: MyRedisClient) {}
 
@@ -327,7 +334,7 @@ class RedisStore implements GitHubFS.UncommittedChangesStore {
   }
 }
 
-const fs = new GitHubFS({ repo: "acme/website", store: new RedisStore(client) });
+const fs = new GitHubFS({ repo: "acme/website", store: new RedisStore(myRedisClient) });
 ```
 
 Contract in brief:
