@@ -192,6 +192,7 @@ await fs.commitWork("Add a.md");
 
 - Every `GitHubFS` in the process shares it, so one instance can `resumeWork()` a session another one started with the same `namespace`.
 - Staged changes disappear when the process exits, and are invisible to other processes or machines.
+- Sessions are keyed by `namespace` only (it defaults to `"default"`), so give each repository or workflow its own namespace if several of them run side by side.
 
 Want an isolated store instead of the shared one (in tests, for example)? Create your own:
 
