@@ -2,11 +2,13 @@
 src/
 examples/
 scripts/
+tests/
 *.ts
 !*.d.ts
 
 # Development files
 tsconfig.json
+tsconfig.examples.json
 .env
 .env.*
 example.env

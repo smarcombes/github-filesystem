@@ -5,7 +5,8 @@ import { GitHubFS } from "../src";
  * Basic usage example for GitHubFS
  */
 async function main() {
-  // Initialize GitHubFS (credentials loaded from environment variables)
+  // GITHUB_TOKEN is read from the environment, and uncommitted changes are
+  // staged in memory: no other service is needed.
   const fs = new GitHubFS({
     repo: "owner/repo-name",
     namespace: "example-project",
@@ -39,7 +40,7 @@ async function main() {
   await fs.writeFile("file1.txt", "Content 1");
   await fs.writeFile("file2.txt", "Content 2");
   await fs.mkdir("new-folder", { recursive: true });
-  console.log("✓ Made multiple changes (staged in KV)");
+  console.log("✓ Made multiple changes (staged in the store)");
 
   // Read a staged file
   const staged = await fs.readFile("file1.txt");

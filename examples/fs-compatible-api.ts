@@ -6,7 +6,7 @@ import { GitHubFS } from "../src";
  * GitHubFS can be used as a drop-in replacement for fs.promises
  */
 async function main() {
-  // Initialize GitHubFS (credentials loaded from environment variables)
+  // Initialize GitHubFS (GITHUB_TOKEN read from the environment)
   const fs = new GitHubFS({
     repo: process.env.GITHUB_REPO || "owner/repo",
     namespace: "fs-api-example",
@@ -118,7 +118,7 @@ async function main() {
   const sessionId = await fs.startWork();
   console.log(`✓ Started work session: ${sessionId}`);
 
-  // Make multiple changes (staged in KV, not yet on GitHub)
+  // Make multiple changes (staged in the store, not yet on GitHub)
   await fs.writeFile("batch1.txt", "First file");
   await fs.writeFile("batch2.txt", "Second file");
   await fs.writeFile("batch3.txt", "Third file");

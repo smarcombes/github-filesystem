@@ -13,8 +13,12 @@
   "scripts": {
     "build": "npm run clean && tsc",
     "dev": "tsc --watch",
+    "typecheck": "tsc --noEmit",
+    "typecheck:examples": "tsc --noEmit --project tsconfig.examples.json",
+    "test": "npm run build && node --test",
     "prepublishOnly": "npm run build",
-    "clean": "rm -rf dist"
+    "clean": "rm -rf dist",
+    "test:watch": "node --test --watch"
   },
   "keywords": [
     "github",
@@ -33,11 +37,19 @@
     "node": ">=18.0.0"
   },
   "dependencies": {
-    "@octokit/rest": "^20.1.2",
+    "@octokit/rest": "^20.1.2"
+  },
+  "peerDependencies": {
     "@upstash/redis": "^1.35.7"
+  },
+  "peerDependenciesMeta": {
+    "@upstash/redis": {
+      "optional": true
+    }
   },
   "devDependencies": {
     "@types/node": "^20.10.0",
+    "@upstash/redis": "^1.35.7",
     "dotenv": "^16.3.1",
     "typescript": "^5.3.0"
   }
